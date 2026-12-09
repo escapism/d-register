@@ -39,11 +39,35 @@ const getExportFileName = (prefix: string) => {
   return `${prefix}_${circleName.value ? circleName.value + "_" : ""}${getDateString()}.csv`;
 };
 
+// セットのヘッダー行は集計対象外（売上は構成品行で数えるため二重計上を防ぐ）
+const revenueSales = computed(() =>
+  sales.value.filter((s) => !s.isBundleHeader),
+);
+
+// セット別の集計（ヘッダー行から作成。上の表の合計には加算しない）
+const bundleSummary = computed(() => {
+  const grouped = sales.value
+    .filter((s) => s.isBundleHeader)
+    .reduce((acc, s) => {
+      const id = s.productId;
+      if (!acc[id]) {
+        acc[id] = { id, title: s.productTitle, quantity: 0, total: 0 };
+      }
+      acc[id].quantity += s.quantity;
+      acc[id].total += s.priceAtSale * s.quantity;
+      return acc;
+    }, {} as Record<number, any>);
+  return Object.values(grouped).map((item: any) => {
+    const current = products.value.find((p) => p.id === item.id);
+    return { ...item, title: current ? current.title : item.title };
+  });
+});
+
 // 商品ごとの集計データを作成
 const salesSummary = computed(() => {
   // 1. 売上データから、商品IDごとにグループ化する
   // (削除されたものも含め、売上がある全商品を網羅する)
-  const groupedSales = sales.value.reduce((acc, s) => {
+  const groupedSales = revenueSales.value.reduce((acc, s) => {
     const id = s.productId;
     if (!acc[id]) {
       acc[id] = {
@@ -89,14 +113,17 @@ const salesSummary = computed(() => {
 
 // 総合計
 const totalAmount = computed(() =>
-  sales.value.reduce(
+  revenueSales.value.reduce(
     (acc, cur) => acc + (Number(cur.priceAtSale * cur.quantity) || 0),
     0,
   ),
 );
 
 const totalQuantity = computed(() =>
-  sales.value.reduce((acc, cur) => acc + (Number(cur.quantity) || 0), 0),
+  revenueSales.value.reduce(
+    (acc, cur) => acc + (Number(cur.quantity) || 0),
+    0,
+  ),
 );
 
 // 詳細CSV
@@ -122,18 +149,20 @@ const downloadSalesCSV = async () => {
 
     let csv = headerItems.join(",") + "\n";
 
-    // データ行の生成
+    // データ行の生成（セットのヘッダー行は数量をタイトルに「×n」で付け、数値列は空欄にする。
+    // 数量列にセット数を入れると、表計算で列を合計したときに個数がずれるため）
     sales.value.forEach((s) => {
       // マスターデータ(products)から現在のターム設定を取得
       const currentProduct = products.value.find(p => p.id === s.productId);
-      
+      const isHeader = !!s.isBundleHeader;
+
       const rowItems = [
         s.transactionId || "N/A",
         new Date(s.timestamp).toLocaleString("ja-JP"),
-        escapeCSV(s.productTitle),
-        s.priceAtSale,
-        s.quantity,
-        s.priceAtSale * s.quantity
+        escapeCSV(isHeader ? `${s.productTitle}×${s.quantity}` : s.productTitle),
+        isHeader ? "" : s.priceAtSale,
+        isHeader ? "" : s.quantity,
+        isHeader ? "" : s.priceAtSale * s.quantity
       ];
 
       // カテゴリー列（存在する場合）
@@ -188,6 +217,11 @@ const downloadSalesOverviewCSV = async () => {
     let csv = "品名,頒布数,合計金額\n";
     salesSummary.value.forEach((s) => {
       csv += [escapeCSV(s.title), s.quantity, s.total].join(",") + "\n";
+    });
+
+    // セットは個数をタイトルに「×n」で付け、数値列は空欄にする（合計には加算しない）
+    bundleSummary.value.forEach((s) => {
+      csv += [escapeCSV(`${s.title}×${s.quantity}`), "", ""].join(",") + "\n";
     });
 
     csv += `\n"合計",${totalQuantity.value},${totalAmount.value}`;
@@ -287,6 +321,37 @@ const deleteSales = async () => {
     <div class="sales-table-note" v-if="paidOff">
       <i-octicon-star-fill-16 />：印刷費回収済み
     </div>
+    <section v-if="bundleSummary.length">
+      <h2>セット販売</h2>
+      <div class="table-wrap">
+        <table class="sales-table">
+          <thead>
+            <tr>
+              <th></th>
+              <th>セット名</th>
+              <th class="num">販売数</th>
+              <th class="amount">合計金額</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in bundleSummary" :key="item.id">
+              <td></td>
+              <th scope="row">
+                <template v-if="item.title">{{ item.title }}</template>
+                <span v-else class="untitled">名称未設定</span>
+              </th>
+              <td class="num">{{ item.quantity }}</td>
+              <td class="amount">
+                {{ item.total.toLocaleString("ja-JP") }}円
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="sales-table-note">
+        セット分の売上は、上の表で構成品ごとに計上されています（合計への二重加算はしていません）。
+      </p>
+    </section>
     <div class="button-area">
       <router-link to="/sales/cancel" class="btn btn-history">
         <i-octicon-history-16 /> 精算履歴・取消

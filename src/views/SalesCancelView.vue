@@ -20,10 +20,15 @@ const historyGroups = computed(() => {
   sales.value.forEach((s) => {
     const id = s.transactionId || "Unknown";
     if (!groups[id]) {
-      groups[id] = { id, timestamp: s.timestamp, items: [], total: 0 };
+      groups[id] = { id, timestamp: s.timestamp, items: [], headers: [], total: 0 };
     }
-    groups[id].items.push(s);
-    groups[id].total += s.priceAtSale * s.quantity;
+    if (s.isBundleHeader) {
+      // セットのヘッダー行は合計に加算しない（構成品行で計上済み）
+      groups[id].headers.push(s);
+    } else {
+      groups[id].items.push(s);
+      groups[id].total += s.priceAtSale * s.quantity;
+    }
   });
   // ULIDでソート
   return Object.values(groups).sort((a: any, b: any) => {
@@ -38,14 +43,42 @@ const voidTransaction = async (tx: any) => {
 
   try {
     await db.transaction("rw", [db.products, db.sales], async () => {
+      // セットのヘッダー行がある場合、スナップショットの在庫モードで復元先を切り替える
+      const headerByBundleId = new Map(
+        (tx.headers || []).map((h: any) => [h.productId, h]),
+      );
       for (const sale of tx.items) {
         const p = await db.products.get(sale.productId);
         if (p) {
+          const bundleHeader = sale.bundleProductId
+            ? headerByBundleId.get(sale.bundleProductId)
+            : undefined;
+          // 構成品行は、構成品依存モードのときだけ在庫を戻す
+          const restoreStock = sale.bundleProductId
+            ? bundleHeader?.bundleStockMode === "components"
+            : true;
           await db.products.update(p.id, {
-            stock: p.infiniteStock ? p.stock : p.stock + sale.quantity,
+            stock:
+              p.infiniteStock || !restoreStock
+                ? p.stock
+                : p.stock + sale.quantity,
             totalSalesAmount:
               p.totalSalesAmount - sale.priceAtSale * sale.quantity,
           });
+        }
+      }
+      // セット独立モードのセットは、セット自体の在庫を戻す
+      for (const header of headerByBundleId.values()) {
+        if (
+          header.bundleStockMode === "self" &&
+          !header.bundleInfiniteStock
+        ) {
+          const setProduct = await db.products.get(header.productId);
+          if (setProduct && !setProduct.infiniteStock) {
+            await db.products.update(setProduct.id, {
+              stock: setProduct.stock + header.quantity,
+            });
+          }
         }
       }
       // salesテーブルからこの transactionId のレコードを削除
@@ -81,6 +114,9 @@ const voidTransaction = async (tx: any) => {
           </button>
         </div>
         <ul class="tx-items">
+          <li v-for="header in tx.headers" :key="'h' + header.id">
+            セット「{{ header.productTitle }}」× {{ header.quantity }}
+          </li>
           <li v-for="item in tx.items" :key="item.id">
             <template v-if="item.productTitle">{{ item.productTitle }}</template>
             <span v-else class="untitled">名称未設定</span> × {{ item.quantity }}

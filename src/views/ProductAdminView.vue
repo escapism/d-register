@@ -17,6 +17,7 @@ import {
   formatProductsForExport,
 } from "@/utils/productHelper";
 import { exportToJson, importFromJson } from "@/composables/useFileIO";
+import { pruneInvalidBundleItems } from "@/utils/bundleHelper";
 import draggable from "vuedraggable";
 import { PRODUCT_DEFAULT } from "@/const/setting";
 import { EXPORT_DELAY, SAVING_DELAY } from "@/const/number";
@@ -141,6 +142,17 @@ const saveAll = async () => {
   if (isSaving.value) return; // 二重送信防止
   isSaving.value = true; // ローディング開始
 
+  // セットのR18は構成品から自動で引き継ぐ
+  editableProducts.value.forEach((item) => {
+    if (item.bundleItems?.length) {
+      const anyR18 = item.bundleItems.some((b) => {
+        const comp = editableProducts.value.find((p) => p.id === b.productId);
+        return !!comp?.r18;
+      });
+      if (anyR18) item.r18 = 1;
+    }
+  });
+
   try {
     await db.transaction("rw", db.products, async () => {
       if (isImported.value) {
@@ -248,6 +260,9 @@ const importJSON = async (e: Event) => {
 
     imported.sort((a, b) => a.sortOrder - b.sortOrder);
 
+    // セットの構成品参照を検証し、不正な参照（存在しない・入れ子・自分自身）は除去する
+    const bundleIssues = pruneInvalidBundleItems(imported as Product[]);
+
     editableProducts.value = imported;
     tempId = imported.length;
 
@@ -259,6 +274,14 @@ const importJSON = async (e: Event) => {
     isImported.value = true; // インポートフラグ
     gtmTrackEvent("import_products");
     await openDialog("インポートしました。保存ボタンを押すと確定します。");
+    if (bundleIssues.length > 0) {
+      const lines = bundleIssues
+        .map((i) => `・${i.bundleTitle}（${i.removedCount}件除去）`)
+        .join("\n");
+      await openDialog(
+        `次のセットは構成品の参照が不正だったため修正しました。内容を確認してください。\n${lines}`,
+      );
+    }
   } catch (err) {
     loader(false);
     gtmTrackError("import_products");
@@ -302,9 +325,27 @@ const addNewProduct = () => {
   });
 };
 
-// 商品削除
-const removeProduct = (index: number) => {
-  editableProducts.value.splice(index, 1);
+// 商品削除（セットの構成品になっている商品は削除不可）
+const removeProduct = async (index: number) => {
+  const target = filteredProducts.value[index];
+  if (target?.id !== undefined) {
+    const usedIn = editableProducts.value.filter(
+      (p) =>
+        p.id !== target.id &&
+        p.bundleItems?.some((b) => b.productId === target.id),
+    );
+    if (usedIn.length) {
+      await openDialog(
+        `「${target.title || "名称未設定"}」はセット「${usedIn
+          .map((p) => p.title || "名称未設定")
+          .join("、")}」の構成品のため削除できません。先にセットの構成から外してください。`,
+      );
+      return;
+    }
+  }
+  const realIndex = editableProducts.value.indexOf(target);
+  if (realIndex === -1) return;
+  editableProducts.value.splice(realIndex, 1);
   gtmTrackEvent("remove_product");
 };
 
@@ -460,6 +501,7 @@ const handleAddTerm = async (
           :all-genres="allGenres"
           :total-products="editableProducts.length"
           :enable-r18="!!productDefault.enableR18"
+          :all-products="editableProducts"
           @remove="removeProduct"
           @move="moveItem"
           @add:term="handleAddTerm($event, item)"

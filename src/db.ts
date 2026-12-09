@@ -1,6 +1,14 @@
 import Dexie, { type Table } from 'dexie';
 import {type TaxonomyName } from "@/const/taxonomy"
 
+export interface BundleItem {
+  productId: number;
+  quantity: number;
+  setPrice: number;
+}
+
+export type BundleStockMode = "self" | "components";
+
 export interface Product {
   id?: number;
   title: string;
@@ -15,6 +23,10 @@ export interface Product {
   hidden: 0 | 1;
   r18: 0 | 1;
   terms: Record<string, number[]>;
+  // セット（バンドル）用。bundleItems が非空の商品がセット
+  bundleItems?: BundleItem[];
+  stockMode?: BundleStockMode;
+  imageManual?: 0 | 1;
 }
 
 export interface Term {
@@ -29,6 +41,13 @@ export interface AppOption {
   value: any;
 }
 
+export interface BundleSnapshotItem {
+  productId: number;
+  productTitle: string;
+  quantity: number;
+  setPrice: number;
+}
+
 export interface Sale {
   id?: number;
   transactionId: string;
@@ -37,6 +56,14 @@ export interface Sale {
   productTitle: string;
   quantity: number;
   priceAtSale: number;
+  // セット販売用。isBundleHeader=1 の行はセット自体を表す集計対象外の行
+  // （売上総額は構成品行でのみ数える）。取消時の在庫復元に使うスナップショットを持つ
+  isBundleHeader?: 0 | 1;
+  // 構成品行が、どのセットの構成品として売れたか
+  bundleProductId?: number;
+  bundleStockMode?: BundleStockMode;
+  bundleInfiniteStock?: 0 | 1;
+  bundleSnapshot?: BundleSnapshotItem[];
 }
 
 export class MyDatabase extends Dexie {

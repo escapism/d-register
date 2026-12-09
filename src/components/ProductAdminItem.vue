@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { useTemplateRef, onMounted } from "vue";
+import { useTemplateRef, onMounted, computed, watch, ref } from "vue";
 import type { Term } from "@/db";
 import { selectAllText } from "@/utils/productHelper";
 import { gtmTrackEvent } from "@/utils/gtm.ts";
 import MultiSelector from "@/components/MultiSelector.vue";
 import { getResizedBase64 } from "@/utils/imageHelper";
+import { getBundlePrice, getEffectiveStock } from "@/utils/bundleHelper";
+import BundleEditDialog from "@/components/BundleEditDialog.vue";
 
 const props = defineProps<{
   item: any; // EditableProduct
@@ -14,6 +16,7 @@ const props = defineProps<{
   allGenres: Term[];
   totalProducts: number;
   enableR18: boolean;
+  allProducts: any[];
 }>();
 
 const emit = defineEmits<{
@@ -85,6 +88,7 @@ const onImageClick = (e: MouseEvent) => {
     removeFileButton.value?.contains(e.target as Node)
   ) {
     props.item.image = null;
+    props.item.imageManual = 1;
     imageControls.value.classList.remove("is-swiping");
     gtmTrackEvent("remove_image");
   } else {
@@ -97,6 +101,7 @@ const onFileChange = async (e: Event) => {
   if (!file) return;
 
   props.item.image = await getResizedBase64(file);
+  props.item.imageManual = 1;
   gtmTrackEvent("select_image");
 };
 
@@ -110,6 +115,21 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
   emit("add:term", newTerm);
   gtmTrackEvent(`add_${newTerm.taxonomy}_in_selector`);
 };
+
+// ---- セット（バンドル） ----
+const isBundle = computed(() => !!props.item.bundleItems?.length);
+const isBundleDialogOpen = ref(false);
+
+const bundleTotal = computed(() => getBundlePrice(props.item));
+
+// セット価格は内訳から自動計算されるので price にも同期しておく
+watch(bundleTotal, (v) => {
+  if (props.item.bundleItems !== undefined) props.item.price = v;
+});
+
+const bundleEffectiveStock = computed(() =>
+  getEffectiveStock(props.item, props.allProducts || []),
+);
 </script>
 
 <template>
@@ -133,6 +153,9 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
           aria-label="画像"
           v-if="!item.image"
         />
+        <span v-if="isBundle" class="bundle-badge">
+          <i-octicon-apps-24 /> セット
+        </span>
         <div class="edit-item-image-container">
           <img v-if="item.image" :src="item.image" />
           <i-octicon-plus-circle-24 v-else />
@@ -172,7 +195,11 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
           </dd>
         </div>
         <div>
-          <dt>価格</dt>
+          <dt>
+            価格<span v-if="item.bundleItems !== undefined" class="bundle-price-note"
+              >（自動計算）</span
+            >
+          </dt>
           <dd>
             <div class="input-with-unit">
               <input
@@ -181,7 +208,7 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
                 min="0"
                 inputmode="decimal"
                 @focus="selectAllText"
-                :disabled="isSortMode"
+                :disabled="isSortMode || item.bundleItems !== undefined"
               />
               <span>円</span>
             </div>
@@ -190,7 +217,18 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
         <div>
           <dt>在庫</dt>
           <dd>
-            <div class="edit-item-data-stock">
+            <div
+              v-if="isBundle && item.stockMode === 'components'"
+              class="edit-item-data-stock"
+            >
+              <span>{{
+                bundleEffectiveStock.infinite
+                  ? "無制限"
+                  : bundleEffectiveStock.stock
+              }}</span>
+              <span class="bundle-price-note">構成品から自動計算</span>
+            </div>
+            <div v-else class="edit-item-data-stock">
               <input
                 v-model.number="item.stock"
                 type="number"
@@ -212,6 +250,26 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
           </dd>
         </div>
       </dl>
+
+      <div class="bundle-setting-row">
+        <button
+          type="button"
+          class="btn btn-bundle"
+          :class="{ 'is-not-bundle': !isBundle }"
+          :disabled="isSortMode"
+          @click="isBundleDialogOpen = true"
+        >
+          <i-octicon-apps-24 /> {{ isBundle ? "セット設定" : "セットにする" }}
+        </button>
+        <span v-if="isBundle" class="bundle-summary">
+          構成品 {{ item.bundleItems.length }}点
+        </span>
+      </div>
+      <BundleEditDialog
+        v-model="isBundleDialogOpen"
+        :item="item"
+        :all-products="allProducts"
+      />
 
       <div class="edit-item-controls">
         <label class="edit-item-visibility toggle-btn">
@@ -335,3 +393,52 @@ const handleAddTerm = (newTerm: Omit<Term, "id">) => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.bundle-setting-row {
+  grid-column: span 2;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.btn-bundle {
+  width: 100%;
+  padding-inline: .25em;
+  background: var(--blue);
+  font-size: .875rem;
+}
+/* セットでない頒布物は青みがかったグレーにして、セットかどうかを一目で分かるようにする */
+.btn-bundle.is-not-bundle {
+  background: #6a7a90;
+}
+.btn-bundle svg {
+  margin: .14em 0 0;
+}
+.bundle-summary {
+  font-size: .75rem;
+  opacity: 0.85;
+}
+.bundle-price-note {
+  font-size: .75rem;
+  opacity: 0.75;
+}
+.bundle-badge {
+  display: flex;
+  position: absolute;
+  top: 0.25em;
+  left: 0.25em;
+  z-index: 3;
+  align-items: center;
+  gap: 0.25em;
+  padding: 0.15em 0.5em;
+  border-radius: 1em;
+  background: var(--blue);
+  color: #fff;
+  font-size: 0.75em;
+  pointer-events: none;
+}
+.bundle-badge svg {
+  width: 1em;
+  height: 1em;
+}
+</style>

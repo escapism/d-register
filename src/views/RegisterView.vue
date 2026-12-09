@@ -20,6 +20,12 @@ import CheckoutDialog from "@/components/CheckoutDialog.vue";
 import AgeVerificationDialog from "@/components/AgeVerificationDialog.vue";
 import { SETTING_SCHEMA } from "@/const/setting";
 import { fetchTerms } from "@/composables/useTerms";
+import {
+  isBundle,
+  getBundlePrice,
+  getEffectiveStock,
+  getEffectiveR18,
+} from "@/utils/bundleHelper";
 
 const openDialog = inject("globalDialog");
 const popped = inject("globalPopup");
@@ -30,6 +36,22 @@ const products = useObservable(
   liveQuery(() => db.products.where("hidden").equals(0).sortBy("sortOrder")),
   [],
 );
+// セットの実効在庫・R18計算用に非表示含む全商品も取得
+const allProducts = useObservable(liveQuery(() => db.products.toArray()), []);
+
+// 表示用: 在庫とR18を実効値に置き換えた商品リスト
+const displayProducts = computed(() => {
+  const all = allProducts.value?.length ? allProducts.value : products.value;
+  return (products.value || []).map((p) => {
+    const eff = getEffectiveStock(p, all);
+    return {
+      ...p,
+      stock: eff.stock,
+      infiniteStock: eff.infinite ? 1 : 0,
+      r18: getEffectiveR18(p, all) ? 1 : 0,
+    } as typeof p;
+  });
+});
 const allCategories = ref<Term[]>([]);
 const allGenres = ref<Term[]>([]);
 const activeCategoryId = ref<number | "all">("all"); // カテゴリー選択状態
@@ -89,9 +111,9 @@ watch(
 // カテゴリー絞り込み
 const filteredProducts = computed(() => {
   if (activeCategoryId.value === "all" && activeGenreId.value === "all") {
-    return products.value;
+    return displayProducts.value;
   }
-  return products.value.filter((p) => {
+  return displayProducts.value.filter((p) => {
     const matchCat =
       activeCategoryId.value === "all" ||
       p.terms?.category?.includes(activeCategoryId.value as number);
@@ -103,8 +125,8 @@ const filteredProducts = computed(() => {
 });
 
 const addOrder = (index: number) => {
-  if (!products.value) return;
-  const item = products.value[index];
+  if (!displayProducts.value) return;
+  const item = displayProducts.value[index];
   if (item.infiniteStock) {
     order.value[index]++;
   } else {
@@ -162,7 +184,7 @@ const openCheckoutDialog = async () => {
   if (!hasOrder.value || isOpenCheckoutDialog.valie) return;
 
   // 注文があるものだけをサマリーに抽出
-  orderSummary.value = products.value
+  orderSummary.value = displayProducts.value
     .map((p, i) => ({ title: p.title, count: order.value[i], r18: p.r18 }))
     .filter((item) => item.count > 0);
 
@@ -195,27 +217,94 @@ const executeCheckout = async () => {
     const transactionId = ulid();
 
     await db.transaction("rw", [db.products, db.sales], async () => {
-      order.value.forEach(async (quantity, index) => {
-        if (!quantity) return;
-        const item = products.value[index];
+      for (let index = 0; index < order.value.length; index++) {
+        const quantity = order.value[index];
+        if (!quantity) continue;
+        const listed = products.value[index];
+        const item = await db.products.get(listed.id);
+        if (!item) continue;
 
-        // 1. 商品マスターの更新（在庫減 + 売上加算）
-        await db.products.update(item.id, {
-          stock: item.infiniteStock ? item.stock: Math.max(0, item.stock - quantity),
-          totalSalesAmount:
-            (item.totalSalesAmount || 0) + item.price * quantity,
-        });
+        if (isBundle(item)) {
+          // --- セット販売 ---
+          const all = await db.products.toArray();
+          const byId = new Map(all.map((p) => [p.id, p]));
+          const eff = getEffectiveStock(item, all);
+          const sets = eff.infinite
+            ? quantity
+            : Math.min(quantity, eff.stock);
+          if (!sets) continue;
+          const setPrice = getBundlePrice(item);
+          const stockMode =
+            item.stockMode === "components" ? "components" : "self";
+          const snapshot = item.bundleItems!.map((b) => ({
+            productId: b.productId,
+            productTitle: byId.get(b.productId)?.title || "",
+            quantity: Math.max(1, Number(b.quantity) || 1),
+            setPrice: Number(b.setPrice) || 0,
+          }));
 
-        // 2. 売上明細の記録
-        await db.sales.add({
-          productId: item.id, // ここで紐付け！
-          transactionId: transactionId,
-          productTitle: item.title,
-          quantity: quantity,
-          priceAtSale: item.price,
-          timestamp: new Date(),
-        });
-      });
+          // セット自体の行（集計対象外。別表と取消復元用）
+          await db.sales.add({
+            productId: item.id!,
+            transactionId: transactionId,
+            productTitle: item.title,
+            quantity: sets,
+            priceAtSale: setPrice,
+            timestamp: new Date(),
+            isBundleHeader: 1,
+            bundleStockMode: stockMode,
+            bundleInfiniteStock: item.infiniteStock ? 1 : 0,
+            bundleSnapshot: snapshot,
+          });
+
+          if (stockMode === "self" && !item.infiniteStock) {
+            await db.products.update(item.id!, {
+              stock: Math.max(0, item.stock - sets),
+            });
+          }
+
+          // 売上は構成品単位で計上する
+          for (const snap of snapshot) {
+            const comp = await db.products.get(snap.productId);
+            if (!comp) continue;
+            const compQty = snap.quantity * sets;
+            const updates: Record<string, any> = {
+              totalSalesAmount:
+                (comp.totalSalesAmount || 0) + snap.setPrice * compQty,
+            };
+            if (stockMode === "components" && !comp.infiniteStock) {
+              updates.stock = Math.max(0, comp.stock - compQty);
+            }
+            await db.products.update(comp.id!, updates);
+            await db.sales.add({
+              productId: comp.id!,
+              transactionId: transactionId,
+              productTitle: comp.title,
+              quantity: compQty,
+              priceAtSale: snap.setPrice,
+              timestamp: new Date(),
+              bundleProductId: item.id!,
+            });
+          }
+        } else {
+          // --- 通常販売 ---
+          await db.products.update(item.id!, {
+            stock: item.infiniteStock
+              ? item.stock
+              : Math.max(0, item.stock - quantity),
+            totalSalesAmount:
+              (item.totalSalesAmount || 0) + item.price * quantity,
+          });
+          await db.sales.add({
+            productId: item.id!,
+            transactionId: transactionId,
+            productTitle: item.title,
+            quantity: quantity,
+            priceAtSale: item.price,
+            timestamp: new Date(),
+          });
+        }
+      }
     });
 
     order.value = new Array(products.value.length).fill(0);
@@ -251,13 +340,13 @@ const executeCheckout = async () => {
         v-for="item in filteredProducts"
         :key="item.id"
         :item="item"
-        :order-count="order[products.indexOf(item)] || 0"
+        :order-count="order[displayProducts.indexOf(item)] || 0"
         :show-title="!!settings.showTitle"
         :show-stock="!!settings.showStock"
         :show-soldout-items="!!settings.showSoldoutItems"
-        @add="addOrder(products.indexOf(item))"
-        @sub="subOrder(products.indexOf(item))"
-        @zero="zeroOrder(products.indexOf(item))"
+        @add="addOrder(displayProducts.indexOf(item))"
+        @sub="subOrder(displayProducts.indexOf(item))"
+        @zero="zeroOrder(displayProducts.indexOf(item))"
       />
     </ul>
   </div>

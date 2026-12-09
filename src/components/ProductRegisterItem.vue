@@ -28,10 +28,19 @@ const isSoldOut = (item: Product) => !item.infiniteStock && item.stock == 0;
       <div class="sold-out-label" v-if="isSoldOut(item)"><span>完売</span></div>
       <div class="add-order" @click="emit('add')">
         <div class="product-item-title" v-if="showTitle && item.title && item.image">
-          {{ item.title }}
+          <i-octicon-apps-24
+            v-if="item.bundleItems?.length"
+            class="bundle-title-icon"
+          />{{ item.title }}
         </div>
         <img src="@/assets/r18.svg" alt="R18" class="r18" v-if="item?.r18" />
         <div class="product-item-image">
+          <div
+            class="bundle-badge"
+            v-if="item.bundleItems?.length && !(showTitle && item.title && item.image)"
+          >
+            <i-octicon-apps-24 /> セット
+          </div>
           <div class="check" v-if="orderCount">
             <i-octicon-check-16 />
           </div>
@@ -60,3 +69,32 @@ const isSoldOut = (item: Product) => !item.infiniteStock && item.stock == 0;
     </div>
   </li>
 </template>
+
+<style scoped>
+.bundle-badge {
+  display: flex;
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  z-index: 1;
+  align-items: center;
+  gap: 0.25em;
+  padding: 0.15em 0.5em;
+  border-radius: 1em;
+  background: var(--blue);
+  color: #fff;
+  font-size: 0.75em;
+  pointer-events: none;
+}
+.bundle-badge svg {
+  width: 1em;
+  height: 1em;
+}
+.bundle-title-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 0.35em;
+  vertical-align: -0.15em;
+}
+</style>

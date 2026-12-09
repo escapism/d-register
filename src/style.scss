@@ -215,6 +215,44 @@ input[type="checkbox"] {
   }
 }
 
+input[type="radio"] {
+  --size: 1.25em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  cursor: pointer;
+  width: var(--size);
+  height: var(--size);
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--border-color) inset;
+  background: #3c3d3e;
+  font-size: 1em;
+  transition: box-shadow 0.3s;
+  &::before {
+    display: block;
+    width: calc(var(--size) * 0.55);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--blue);
+    scale: 0;
+    transition: scale 0.2s;
+    content: "";
+  }
+  &:checked {
+    box-shadow: 0 0 0 1px var(--blue) inset;
+    &::before {
+      scale: 1;
+    }
+  }
+  &:disabled {
+    opacity: 0.25;
+    cursor: default;
+  }
+}
+
 input[type="date"] {
   padding-inline: 0.25em;
   font-family: monospace;

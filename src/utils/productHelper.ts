@@ -15,9 +15,21 @@ export async function formatProductForSave(item, index = 0) {
   const image =
     item.image instanceof Blob ? await convertToBase64(item.image) : item.image;
 
+  const bundleItems =
+    Array.isArray(item.bundleItems) && item.bundleItems.length
+      ? item.bundleItems.map((b) => ({
+          productId: Number(b.productId),
+          quantity: Math.max(1, Number(b.quantity) || 1),
+          setPrice: Number(b.setPrice) || 0,
+        }))
+      : undefined;
+
   const forSave = {
     title: item.title || "",
-    price: Number(item.price) || 0,
+    // セットの価格は常に Σ セット内単価 × 個数（総額の直接編集はなし）
+    price: bundleItems
+      ? bundleItems.reduce((acc, b) => acc + b.setPrice * b.quantity, 0)
+      : Number(item.price) || 0,
     stock: Number(item.stock) || 0,
     infiniteStock: item.infiniteStock ? 1 : 0,
     pubdate: item.pubdate || "",
@@ -28,6 +40,13 @@ export async function formatProductForSave(item, index = 0) {
     sortOrder: index,
     hidden: item.hidden ? 1 : 0,
     image: image,
+    bundleItems: bundleItems,
+    stockMode: bundleItems
+      ? item.stockMode === "components"
+        ? "components"
+        : "self"
+      : undefined,
+    imageManual: item.imageManual ? 1 : 0,
   };
 
   if (item.id !== undefined) {
@@ -144,10 +163,11 @@ export function productEqual(oldProduct, newProduct) {
   return Object.keys(newProduct).reduce((acc, key) => {
     if (key === "showMeta" || key === "tempId") return acc;
 
-    if (key === "terms") {
+    if (key === "terms" || key === "bundleItems") {
       acc =
         acc &&
-        JSON.stringify(oldProduct[key]) === JSON.stringify(newProduct[key]);
+        JSON.stringify(oldProduct[key] ?? null) ===
+          JSON.stringify(newProduct[key] ?? null);
     } else {
       acc = acc && oldProduct[key] === newProduct[key];
     }

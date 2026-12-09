@@ -118,7 +118,7 @@ const showCirclName = computed(() => {
       @click="handleHeaderBtn('header_home_button')"
       class="header-btn home-btn"
       aria-label="レジスター"
-      ><i-octicon-apps-24
+      ><i-octicon-home-24
     /></router-link>
     <router-link
       to="/admin"
