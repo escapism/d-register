@@ -4,6 +4,7 @@ import Header from "@/components/Header.vue";
 import Popup from "@/components/Popup.vue";
 import Loader from "@/components/Loader.vue";
 import CustomDialog from "@/components/CustomDialog.vue";
+import UpdateInfoDialog from "@/components/UpdateInfoDialog.vue";
 
 const dialog = useTemplateRef("dialog")
 const popup = useTemplateRef("popup")
@@ -35,6 +36,7 @@ provide('globalLoader', toggleLoader);
     <router-view />
   </main>
   <CustomDialog ref="dialog" />
+  <UpdateInfoDialog />
   <Popup ref="popup" />
   <Loader ref="loader" />
 </template>
